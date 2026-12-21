@@ -122,9 +122,13 @@ def main():
             for f in FC.detect(im):
                 heads.append(FC.head(f, W / 540))
         out = os.path.join(hd, 'h%03d.mp4' % k)
-        mz.run(['-ss', '%.3f' % p['a'], '-i', video, '-an', '-frames:v', p['frames'], '-filter_complex',
-                '[0:v]%s,scale=%d:%d:flags=lanczos,setsar=1,fps=%s,format=yuv420p[v]' % (vf_pre, W, H, fps),
-                '-map', '[v]', '-c:v', 'libx264', '-preset', 'fast', '-crf', '14', '-r', fps, out])
+        key = '%s|%.3f|%s|%s|%s' % (video, p['a'], p['frames'], vf_pre, fps)   # кусок уже готов с теми же параметрами — не пересчитываем
+        kf = out + '.key'
+        if not (os.path.exists(out) and os.path.getsize(out) > 0 and os.path.exists(kf) and open(kf, encoding='utf-8').read() == key):
+            mz.run(['-ss', '%.3f' % p['a'], '-i', video, '-an', '-frames:v', p['frames'], '-filter_complex',
+                    '[0:v]%s,scale=%d:%d:flags=lanczos,setsar=1,fps=%s,format=yuv420p[v]' % (vf_pre, W, H, fps),
+                    '-map', '[v]', '-c:v', 'libx264', '-preset', 'fast', '-crf', '14', '-r', fps, out])
+            open(kf, 'w', encoding='utf-8').write(key)
         lst.append("file '%s'" % out.replace('\\', '/').replace("'", "'\\''"))
         shots.append(dict(kind='head', k=k, t0=p['t0'], t1=p['t1'], zoom=z, heads=heads))
     open(os.path.join(hd, 'list.txt'), 'w', encoding='utf-8').write('\n'.join(lst) + '\n')
@@ -252,6 +256,7 @@ def label_font(sz=16):
 
 def check_sheet(J, video, shots):
     """Кадр из середины каждого плана: найденные головы и слепые зоны"""
+    TW, TH = (270, 480) if mz.H > mz.W else (480, 270)
     from PIL import Image, ImageDraw
     import subprocess
     vis = [s for s in shots if s['t1'] - s['t0'] > 0.2]
@@ -260,29 +265,29 @@ def check_sheet(J, video, shots):
         times.append((s['t0'] + s['t1']) / 2)
     tiles = []
     for t, s in zip(times, vis):
-        r = subprocess.run([mz.ffmpeg(), '-hide_banner', '-loglevel', 'error', '-ss', '%.3f' % t, '-i', video, '-frames:v', '1', '-vf', 'scale=270:480',
+        r = subprocess.run([mz.ffmpeg(), '-hide_banner', '-loglevel', 'error', '-ss', '%.3f' % t, '-i', video, '-frames:v', '1', '-vf', 'scale=%d:%d' % (TW, TH),
                             '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True)
-        if len(r.stdout) < 270 * 480 * 3:
+        if len(r.stdout) < TW * TH * 3:
             continue
-        im = Image.frombytes('RGB', (270, 480), r.stdout[:270 * 480 * 3]).convert('RGBA')
+        im = Image.frombytes('RGB', (TW, TH), r.stdout[:TW * TH * 3]).convert('RGBA')
         ov = Image.new('RGBA', im.size, (0, 0, 0, 0))
         d = ImageDraw.Draw(ov)
-        k = 270 / W
-        d.rectangle([0, 0, 270, mz.SAFE['top'] * k], fill=(0, 0, 0, 110))
-        d.rectangle([0, mz.SAFE['bottom'] * k, 270, 480], fill=(0, 0, 0, 110))
-        d.line([0, mz.SAFE['top'] * k, 270, mz.SAFE['top'] * k], fill=(255, 40, 40, 255), width=2)
-        d.line([0, mz.SAFE['bottom'] * k, 270, mz.SAFE['bottom'] * k], fill=(255, 40, 40, 255), width=2)
+        k = TW / W
+        d.rectangle([0, 0, TW, mz.SAFE['top'] * k], fill=(0, 0, 0, 110))
+        d.rectangle([0, mz.SAFE['bottom'] * k, TW, TH], fill=(0, 0, 0, 110))
+        d.line([0, mz.SAFE['top'] * k, TW, mz.SAFE['top'] * k], fill=(255, 40, 40, 255), width=2)
+        d.line([0, mz.SAFE['bottom'] * k, TW, mz.SAFE['bottom'] * k], fill=(255, 40, 40, 255), width=2)
         for h in s['heads']:
             d.rectangle([h[0] * k, h[1] * k, h[2] * k, h[3] * k], outline=(40, 255, 80, 255), width=1)
-        d.text((4, 458), '%.1fс %s' % (t, s.get('clip', 'голова')), fill=(255, 255, 0, 255), font=label_font())
+        d.text((4, TH - 22), '%.1fс %s' % (t, s.get('clip', 'голова')), fill=(255, 255, 0, 255), font=label_font())
         tiles.append(Image.alpha_composite(im, ov).convert('RGB'))
     if not tiles:
         return
     cols = min(8, len(tiles))
     rows = (len(tiles) + cols - 1) // cols
-    sheet = Image.new('RGB', (cols * 270, rows * 480), 'black')
+    sheet = Image.new('RGB', (cols * TW, rows * TH), 'black')
     for i, t in enumerate(tiles):
-        sheet.paste(t, ((i % cols) * 270, (i // cols) * 480))
+        sheet.paste(t, ((i % cols) * TW, (i // cols) * TH))
     sheet.save(os.path.join(J, 'check_base.jpg'), quality=80)
 
 

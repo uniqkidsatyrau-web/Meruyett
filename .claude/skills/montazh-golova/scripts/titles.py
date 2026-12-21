@@ -20,7 +20,7 @@ import fonts as FT
 from render_html import render
 
 S = mz.SAFE
-TOP, BOT = 272, 1240
+TOP, BOT = S['top'] + 2, S['bottom'] - 10
 NO_TAIL = set('а и в во на но за с со к ко у о об от по до из для при без под над'.split())
 END = re.compile(r'[.!?…]$')
 TENGE = ('тенге', 'тг', '₸')
@@ -66,6 +66,8 @@ def main():
     ap.add_argument('--job', required=True)
     ap.add_argument('--words', default='words_cut.json')
     ap.add_argument('--video', default='base.mp4')
+    ap.add_argument('--zone', default='auto', choices=['auto', 'top', 'bottom'],
+                    help='всегда сверху/снизу (крупный план, лицо на весь кадр: сверху — над глазами, на лбу/платке)')
     a = ap.parse_args()
     J = mz.job(a.job)
     B = mz.brand()
@@ -94,16 +96,17 @@ def main():
 
     # ---------- фон под текстом (светлый — тёмные субтитры на белой плашке, как на экране приложения в уроке) ----------
     import numpy as np
-    r = subprocess.run([mz.ffmpeg(), '-hide_banner', '-loglevel', 'error', '-i', video, '-vf', 'fps=4,scale=270:480,format=gray', '-f', 'rawvideo', '-'],
+    GW, GH = mz.W // 4, mz.H // 4
+    r = subprocess.run([mz.ffmpeg(), '-hide_banner', '-loglevel', 'error', '-i', video, '-vf', 'fps=4,scale=%d:%d,format=gray' % (GW, GH), '-f', 'rawvideo', '-'],
                        capture_output=True)
     gray = np.frombuffer(r.stdout, np.uint8)
-    gray = gray[:len(gray) // (270 * 480) * 270 * 480].reshape(-1, 480, 270) if len(gray) else None
+    gray = gray[:len(gray) // (GW * GH) * GW * GH].reshape(-1, GH, GW) if len(gray) else None
 
     def bright(t, y0, y1):
         if gray is None or not len(gray):
             return 80
         f = gray[min(len(gray) - 1, int(t * 4))]
-        reg = f[max(0, int(y0 / 4)):max(1, int(y1 / 4)), 40:230]
+        reg = f[max(0, int(y0 / 4)):max(1, int(y1 / 4)), (GW - 190) // 2:(GW + 190) // 2]
         return float(reg.mean()) if reg.size else 80
 
     def obstacles(t0, t1):
@@ -122,6 +125,8 @@ def main():
 
     def zone(t0, t1, height):
         """Сверху над головой или снизу — где свободно в этом кадре; сверху, если свободно и там и там; на одном плане — одно место"""
+        if a.zone != 'auto':
+            return a.zone
         shot = next((i for i, s_ in enumerate(shots) if s_['t0'] <= t0 < s_['t1']), -1)
         ob = obstacles(t0, t1)
         top = (S['left'], TOP - 8, S['right'], TOP + height + 10)
@@ -178,6 +183,17 @@ def main():
         group(rg)
     for rg in plaques:
         group(rg)
+    # плашка держится на экране не меньше HOLD с: при быстрой речи следующий субтитр иначе сбивает её через долю секунды.
+    # Слова, сказанные за это время, субтитрами не показываем — плашка их «накрывает».
+    HOLD = 1.3
+    for g in GRPS:
+        first = min(i['t'] for row in g['rows'] for i in row)
+        hold = min(total, first + HOLD)
+        covered = [k for k, o in enumerate(toks) if k not in taken and first < o['s'] < hold - 0.25]
+        taken.update(covered)
+        if covered:
+            hold = max(hold, toks[covered[-1]]['e'] + 0.2)
+        g['end'] = round(max(g['end'], hold), 3)
 
     # ---------- карточки программы ----------
     PROG, PROG_OUT, PROG_ZONE = [], 0.0, 'top'
@@ -243,12 +259,17 @@ def main():
                json.dumps(SUBS, ensure_ascii=False), json.dumps(GRPS, ensure_ascii=False), json.dumps(PROG, ensure_ascii=False), PROG_OUT, json.dumps(PROG_ZONE))}
     for k, v in rep.items():
         html = html.replace(k, v)
+    if mz.W > mz.H:                                          # горизонталь 16:9
+        html = (html.replace('width: 1080px; height: 1920px', 'width: %dpx; height: %dpx' % (mz.W, mz.H))
+                .replace('left: 60px; width: 960px', 'left: %dpx; width: 960px' % ((mz.W - 960) // 2))
+                .replace('const TOP = 272, BOT = 1240', 'const TOP = %d, BOT = %d' % (TOP, BOT))
+                .replace('540 - ', '%d - ' % (mz.W // 2)))
     hp = os.path.join(J, 'titles.html')
     open(hp, 'w', encoding='utf-8').write(html)
     shutil.copy(os.path.join(mz.ASSETS, 'core.js'), os.path.join(J, 'core.js'))
     fps = SH.get('fps', 30)
     out = os.path.join(J, 'titles')
-    render(hp, out, total, fps, alpha=True, label='титры')
+    render(hp, out, total, fps, alpha=True, size=(mz.W, mz.H), label='титры')
     mz.say('✓ Титры: субтитров %d, плашек %d, карточек %d → %s' % (len(SUBS), len(GRPS), len(PROG), os.path.join(out, 'list.ffconcat')))
 
 

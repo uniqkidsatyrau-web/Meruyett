@@ -79,7 +79,7 @@ PROG.forEach(p => {
 const STARTS = [...SUBS.map(b => b.t[0] - 0.06), ...GRPS.map(g => Math.min(...g.rows.flat().map(i => i.t)) - 0.12), ...(PROG.length ? [PROG[0].t - 0.1] : [])].sort((a, b) => a - b);
 const nextStart = x => { const n = STARTS.find(s => s > x + 0.01); return n === undefined ? 1e9 : n; };
 SUBS.forEach(b => { b.end = Math.min(b.end, nextStart(b.t[0] - 0.06) - 0.2); });
-GRPS.forEach(g => { const f = Math.min(...g.rows.flat().map(i => i.t)) - 0.12; g.end = Math.min(g.end, nextStart(f) - 0.3); });
+GRPS.forEach(g => { const f = Math.min(...g.rows.flat().map(i => i.t)) - 0.12; g.end = Math.min(g.end, nextStart(f) - 0.22); });
 let PROG_END = PROG.length ? Math.min(PROG_OUT, nextStart(PROG[0].t - 0.1) - 0.32) : 0;
 const layoutGroup = g => {
   g.el.style.display = 'block';

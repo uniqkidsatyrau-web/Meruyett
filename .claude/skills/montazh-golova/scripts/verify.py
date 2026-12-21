@@ -14,12 +14,13 @@ def main():
     ap.add_argument('--job', required=True)
     ap.add_argument('--audio', default='voice.wav')
     ap.add_argument('--model', default='large-v3-turbo')
+    ap.add_argument('--lang', default='ru')
     a = ap.parse_args()
     J = mz.job(a.job)
     exp = mz.load(os.path.join(J, 'words_cut.json'))
     P = mz.load(os.path.join(J, 'pieces.json'), {}).get('pieces', [])
     r = subprocess.run([sys.executable, os.path.join(HERE, 'transcribe.py'), os.path.join(J, a.audio), '--job', a.job, '--out', 'check_words.json',
-                        '--model', a.model], capture_output=True, text=True, encoding='utf-8', errors='replace')
+                        '--model', a.model, '--lang', a.lang], capture_output=True, text=True, encoding='utf-8', errors='replace')
     if r.returncode != 0:
         sys.exit(r.stdout[-1500:] + r.stderr[-1500:])
     got = mz.load(os.path.join(J, 'check_words.json'), [])

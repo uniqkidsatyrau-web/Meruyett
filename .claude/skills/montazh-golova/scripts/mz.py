@@ -12,6 +12,21 @@ W, H = 1080, 1920
 SAFE = dict(top=270, bottom=1250, left=65, right=1015)
 
 
+def _format():
+    """Формат ролика: 9:16 (по умолчанию) или 16:9 — "format": "16:9" в .montazh/brand.json, как у исходника"""
+    try:
+        import json as _j
+        f = os.environ.get('MONTAZH_FORMAT') or _j.load(open(os.path.join(os.getcwd(), '.montazh', 'brand.json'), encoding='utf-8')).get('format', '9:16')
+    except Exception:
+        f = '9:16'
+    return str(f).replace('x', ':').strip()
+
+
+if _format() == '16:9':
+    W, H = 1920, 1080
+    SAFE = dict(top=60, bottom=1020, left=120, right=1800)        # горизонталь: титры снизу, над плеерными кнопками
+
+
 # ---------- проект и окружение ----------
 def project():
     """Папка ИИ-монтажёра: где лежат «Исходники». Ищем от текущей папки вверх; иначе — текущая."""

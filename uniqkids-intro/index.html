@@ -1,0 +1,571 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Uniqkids — заставка для рилса</title>
+<style>
+  @font-face { font-family: 'NunitoBlack'; font-weight: 900; src: url('fonts/nunito-cyrillic-900-normal.woff2') format('woff2'); unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116; }
+  @font-face { font-family: 'NunitoBlack'; font-weight: 900; src: url('fonts/nunito-latin-900-normal.woff2') format('woff2'); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+  html,body { margin:0; background:#1d1b22; height:100%; }
+  body { display:flex; align-items:center; justify-content:center; flex-direction:column; gap:10px; font-family:sans-serif; color:#eee; }
+  canvas { height:calc(100vh - 70px); width:auto; aspect-ratio:9/16; background:#fff; box-shadow:0 10px 40px #0008; }
+  body.render canvas { height:auto; width:1080px; box-shadow:none; }
+  body.render #ui { display:none; }
+  #ui { display:flex; gap:10px; align-items:center; }
+  button { font-size:16px; padding:6px 16px; }
+</style>
+</head>
+<body>
+<canvas id="out" width="1080" height="1920"></canvas>
+<div id="ui"><button id="play">▶ Воспроизвести со звуком</button><input id="scrub" type="range" min="0" max="10" step="0.0166" value="0" style="width:360px"><span id="tc">0.00</span></div>
+<audio id="music" src="audio/music.wav" preload="auto"></audio>
+<script>
+'use strict';
+// ====================== базовые параметры ======================
+const W = 1080, H = 1920, CX = 540, CY = 900, F = 1100, FPS = 60, DUR = 10;
+const PAL = ['#12A7D9', '#EE5A8F', '#2BB673', '#F08A3C', '#8E6BD8', '#26AA9D'];
+const SHAPE_PAL = ['#12A7D9', '#26AA9D', '#A2CE28', '#F2D21B', '#F08A3C', '#EE5A8F', '#8E6BD8', '#2BB673'];
+const FONT = 'NunitoBlack';
+
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, u) => a + (b - a) * u;
+const smooth = (a, b, x) => { const u = clamp((x - a) / (b - a)); return u * u * (3 - 2 * u); };
+const easeOutCubic = u => 1 - Math.pow(1 - clamp(u), 3);
+const easeInOutCubic = u => { u = clamp(u); return u < .5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2; };
+const gauss = (t, c, w) => Math.exp(-(((t - c) / w) ** 2));
+function hash(n) { let t = (n * 2654435761 + 0x6D2B79F5) | 0; t = Math.imul(t ^ t >>> 15, 1 | t); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }
+function shade(hex, k) { // k<0 темнее, k>0 светлее
+  const n = parseInt(hex.slice(1), 16); let r = n >> 16, g = n >> 8 & 255, b = n & 255;
+  if (k < 0) { r *= 1 + k; g *= 1 + k; b *= 1 + k; } else { r += (255 - r) * k; g += (255 - g) * k; b += (255 - b) * k; }
+  return `rgb(${r | 0},${g | 0},${b | 0})`;
+}
+
+// ====================== камера ======================
+// Скорость камеры: медленный дрейф при чтении + волны ускорения на пролётах сквозь фразы.
+const PASSES = [2.35, 4.35, 6.30, 7.56];
+function camVel(t) {
+  const base = lerp(0.13, 0.035, smooth(8.0, 8.8, t));
+  let v = base + 3.0 * gauss(t, 0.16, 0.15);
+  PASSES.forEach((c, i) => { v += (i === 3 ? 3.7 : 3.05) * gauss(t, c, 0.13); });
+  return v * F;
+}
+const ZT = []; const ZDT = 0.001;
+(function buildZ() { let z = 0; ZT.push(0); for (let i = 1; i <= Math.ceil((DUR + 1) / ZDT); i++) { const t = (i - 0.5) * ZDT; z += camVel(t) * ZDT; ZT.push(z); } })();
+function camZ(t) { const x = clamp(t, 0, DUR + 0.99) / ZDT; const i = Math.floor(x); return lerp(ZT[i], ZT[i + 1], x - i); }
+function camX(t) { return 38 * Math.sin(0.9 * t + 0.4) + 18 * Math.sin(2.3 * t + 1.1); }
+function camY(t) { return 26 * Math.sin(0.7 * t + 0.5) + 10 * Math.sin(1.9 * t); }
+function camRoll(t) {
+  let r = 1.4 * Math.sin(0.8 * t + 0.3);
+  PASSES.forEach((c, i) => { r += (i % 2 ? -1 : 1) * 4.5 * gauss(t, c, 0.17); });
+  r *= 1 - smooth(8.0, 9.0, t) * 0.75;
+  return r * Math.PI / 180;
+}
+// проекция точки плоскости (px,py) на глубине Z в экран (без учёта крена — он применяется общим преобразованием)
+function project(Z, px, py, t) { const d = Z - camZ(t); const s = F / d; return { x: CX + (px - camX(t)) * s, y: CY + (py - camY(t)) * s, s, d }; }
+
+// ====================== сцены ======================
+const PHRASES = [
+  { lines: [{ text: 'ПРИГЛАШАЕМ', y: 0, size: 175 }], tLand: 0.45, kind: 'pop', pal: 0, zAt: 1.3, maxW: 940 },
+  { lines: [{ text: 'ВАШИХ', y: -128, size: 250 }, { text: 'ДЕТЕЙ', y: 132, size: 250 }], tLand: 2.5, kind: 'drop', pal: 1 },
+  { lines: [{ text: 'В НАШ', y: -40, size: 185 }, { text: 'УЮТНЫЙ', y: 165, size: 215 }], tLand: 4.45, kind: 'cozy', pal: 3 },
+  { lines: [{ text: 'ДЕТСКИЙ', y: -118, size: 215 }, { text: 'ЦЕНТР', y: 128, size: 250 }], tLand: 6.5, kind: 'collide', pal: 2, zAt: 7.05 },
+];
+const MAXW = 860;
+const ROOF = { l: [-400, -205], a: [0, -415], r: [400, -205], t0: 4.78, t1: 5.38 };
+// логотип: центр содержимого и масштаб
+const LOGO = { cx: 250, cy: 250, k: 2.25, star: [166, 177], starR: 33, tLand: 8.02 };
+let logoZ = 0;
+
+const meas = document.createElement('canvas').getContext('2d');
+function layout() {
+  PHRASES.forEach((p, pi) => {
+    p.Z = camZ(p.zAt ?? (p.tLand + 0.8)) + F; const MW = p.maxW ?? MAXW;
+    let li = 0;
+    p.lines.forEach(L => {
+      meas.font = `900 ${L.size}px ${FONT}`;
+      const full = meas.measureText(L.text).width;
+      if (full > MW) L.size = Math.floor(L.size * MW / full);
+      meas.font = `900 ${L.size}px ${FONT}`;
+      const total = meas.measureText(L.text).width;
+      let x = -total / 2; L.letters = [];
+      for (const ch of L.text) {
+        const w = meas.measureText(ch).width;
+        if (ch !== ' ') L.letters.push({ ch, x: x + w / 2, idx: li, color: PAL[(p.pal + li) % PAL.length] });
+        if (ch !== ' ') li++;
+        x += w;
+      }
+      L.width = total;
+    });
+    p.count = li;
+  });
+  logoZ = camZ(9.0) + F;
+}
+
+// ---------- анимация букв ----------
+function letterState(p, li, L, Lt, t) {
+  const i = Lt.idx; const st = { dx: 0, dy: 0, sx: 1, sy: 1, rot: 0, a: 1 };
+  if (p.kind === 'pop') {
+    const ti = 0.45 + i * 0.07, u = t - ti;
+    if (u < 0) return null;
+    const sc = 1 - Math.exp(-6.5 * u) * Math.cos(17 * u);
+    st.sx = st.sy = Math.max(0, sc);
+    st.dy = -70 * Math.exp(-6 * u) * Math.sin(15 * u) + 7 * Math.sin(2 * Math.PI * 1.0 * (t - 0.5) + i * 0.7) * smooth(0, 0.6, u);
+    st.rot = (i % 2 ? 1 : -1) * 0.45 * Math.exp(-6 * u) * Math.cos(13 * u);
+  } else if (p.kind === 'drop') {
+    // «ВАШИХ» падает сверху, «ДЕТЕЙ» подпрыгивает снизу — строки встречаются, не пересекаясь
+    const fromTop = li === 0;
+    const ti = 2.5 + i * 0.034, fall = 0.32, u = t - ti;
+    if (u < -fall) return null;
+    if (u < 0) {
+      const q = 1 + u / fall;
+      if (fromTop) { st.dy = -820 * (1 - q * q); st.sy = 1 + 0.18 * q; st.sx = 1 - 0.1 * q; }
+      else { st.dy = 760 * (1 - q) * (1 - q); st.sy = 1 + 0.15 * (1 - q); st.sx = 1 - 0.08 * (1 - q); }
+      st.a = smooth(0, 0.12, q); st.rot = (i % 2 ? 1 : -1) * 0.25 * (1 - q);
+    } else {
+      if (fromTop) {
+        const sq = 0.34 * Math.exp(-9 * u) * Math.cos(19 * u);
+        st.sy = 1 - sq; st.sx = 1 + sq * 0.7;
+        st.dy = -55 * Math.exp(-7 * u) * Math.abs(Math.sin(12 * u)) + sq * Lt.h * 0.5;
+      } else {
+        const k = Math.exp(-7 * u) * Math.sin(15 * u);
+        st.dy = -38 * k; st.sy = 1 + 0.16 * k; st.sx = 1 - 0.1 * k;
+      }
+      st.dy += 5 * Math.sin(2 * Math.PI * 1.0 * (t - 2.5) + i * 0.8) * smooth(0.3, 0.9, u);
+    }
+  } else if (p.kind === 'cozy') {
+    if (li === 0) {
+      const ti = 4.45 + i * 0.05, u = t - ti; if (u < 0) return null;
+      const sc = 1 - Math.exp(-6 * u) * Math.cos(15 * u); st.sx = st.sy = Math.max(0, sc);
+      st.dy = 60 * Math.exp(-6 * u);
+    } else {
+      const ti = 4.58 + (i - 4) * 0.045, u = t - ti; if (u < 0) return null;
+      const sc = 1 - Math.exp(-4.2 * u) * Math.cos(10 * u);
+      const breathe = 1 + 0.035 * Math.sin(2 * Math.PI * 1.0 * (t - 4.58) - i * 0.5) * smooth(0.4, 1.0, u);
+      st.sx = Math.max(0, sc) * breathe * (1 + 0.06 * Math.exp(-4 * u) * Math.sin(10 * u));
+      st.sy = Math.max(0, sc) * breathe;
+      st.rot = (i % 2 ? 1 : -1) * 0.04 * Math.sin(2 * Math.PI * 0.5 * t + i);
+    }
+  } else if (p.kind === 'collide') {
+    const dir = li === 0 ? -1 : 1, t0 = 6.2, t1 = 6.5;
+    const stagger = (li === 0 ? (L.letters.length - 1 - L.letters.indexOf(Lt)) : L.letters.indexOf(Lt)) * 0.012;
+    const q = clamp((t - t0 + stagger) / (t1 - t0));
+    if (t < t0 - stagger) return null;
+    const u = t - t1;
+    if (u < 0) { st.dx = dir * 1300 * (1 - q * q); st.sx = 1 + 0.25 * q; st.sy = 1 - 0.08 * q; }
+    else {
+      st.dx = -dir * 46 * Math.exp(-7 * u) * Math.sin(17 * u);
+      const k = 0.24 * Math.exp(-8 * u) * Math.cos(20 * u); st.sx = 1 - k; st.sy = 1 + k * 0.6;
+      st.dy = 5 * Math.sin(2 * Math.PI * 1.0 * (t - 6.5) + i * 0.8) * smooth(0.3, 0.9, u);
+    }
+  }
+  return st;
+}
+
+function drawLetter(ctx, ch, size, color, s) {
+  const depth = Math.max(4, size * 0.055);
+  ctx.font = `900 ${size}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  // мягкая тень на фоне
+  ctx.fillStyle = 'rgba(120,60,40,0.16)'; ctx.fillText(ch, size * 0.05, depth + size * 0.09);
+  // белый «стикерный» контур
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = size * 0.13;
+  ctx.strokeText(ch, 0, depth * 0.5); ctx.strokeText(ch, 0, 0);
+  // объём (экструзия)
+  const dark = shade(color, -0.35);
+  ctx.fillStyle = dark;
+  const steps = 7;
+  for (let k = steps; k >= 1; k--) ctx.fillText(ch, 0, depth * k / steps);
+  // лицевая грань с мягким градиентом
+  const g = ctx.createLinearGradient(0, -size * 0.45, 0, size * 0.4);
+  g.addColorStop(0, shade(color, 0.28)); g.addColorStop(0.55, color); g.addColorStop(1, shade(color, -0.08));
+  ctx.fillStyle = g; ctx.fillText(ch, 0, 0);
+}
+
+function drawPhrase(ctx, p, t) {
+  const d = p.Z - camZ(t); if (d < 0.14 * F) return;
+  const passA = smooth(0.16 * F, 0.42 * F, d) * smooth(4.2 * F, 2.6 * F, d);
+  if (passA <= 0.002) return;
+  ctx.save(); ctx.globalAlpha = passA;
+  if (p.kind === 'cozy') drawRoof(ctx, p, t);
+  p.lines.forEach((L, li) => {
+    L.letters.forEach(Lt => {
+      Lt.h = L.size * 0.7;
+      const st = letterState(p, li, L, Lt, t); if (!st) return;
+      const pr = project(p.Z, Lt.x + st.dx, L.y + st.dy, t);
+      ctx.save(); ctx.globalAlpha = passA * st.a;
+      ctx.translate(pr.x, pr.y); ctx.rotate(st.rot); ctx.scale(pr.s * st.sx, pr.s * st.sy);
+      drawLetter(ctx, Lt.ch, L.size, Lt.color, pr.s);
+      ctx.restore();
+    });
+  });
+  ctx.restore();
+}
+
+function drawRoof(ctx, p, t) {
+  const u = clamp((t - ROOF.t0) / (ROOF.t1 - ROOF.t0)); if (u <= 0) return;
+  const P = ROOF; const pts = [P.l, P.a, P.r];
+  const pr = pts.map(q => project(p.Z, q[0], q[1], t));
+  const s = pr[1].s;
+  // длина ломаной по u
+  const seg = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
+  const L1 = seg(pr[0], pr[1]), L2 = seg(pr[1], pr[2]); let rem = u * (L1 + L2);
+  ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  const path = () => {
+    ctx.beginPath(); ctx.moveTo(pr[0].x, pr[0].y);
+    if (rem <= L1) { const k = rem / L1; ctx.lineTo(lerp(pr[0].x, pr[1].x, k), lerp(pr[0].y, pr[1].y, k)); }
+    else { ctx.lineTo(pr[1].x, pr[1].y); const k = (rem - L1) / L2; ctx.lineTo(lerp(pr[1].x, pr[2].x, k), lerp(pr[1].y, pr[2].y, k)); }
+  };
+  path(); ctx.strokeStyle = 'rgba(120,60,40,0.16)'; ctx.lineWidth = 34 * s; ctx.save(); ctx.translate(6 * s, 16 * s); ctx.stroke(); ctx.restore();
+  path(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 50 * s; ctx.stroke();
+  path(); ctx.strokeStyle = '#C9611F'; ctx.lineWidth = 32 * s; ctx.save(); ctx.translate(0, 6 * s); ctx.stroke(); ctx.restore();
+  path(); ctx.strokeStyle = '#F08A3C'; ctx.lineWidth = 32 * s; ctx.stroke();
+  ctx.restore();
+  // сердечко-окошко под коньком
+  const hu = t - 5.42; if (hu > 0) {
+    const hp = project(p.Z, 0, -268, t);
+    const sc = Math.max(0, 1 - Math.exp(-6 * hu) * Math.cos(16 * hu)) * hp.s * (1 + 0.06 * Math.sin(2 * Math.PI * 2 * (t - 5.42)) * smooth(0.3, 0.7, hu));
+    ctx.save(); ctx.translate(hp.x, hp.y); ctx.scale(sc, sc);
+    heartPath(ctx, 62); ctx.fillStyle = '#fff'; ctx.lineWidth = 16; ctx.strokeStyle = '#fff'; ctx.lineJoin = 'round'; ctx.stroke();
+    heartPath(ctx, 62); ctx.fillStyle = '#EE5A8F'; ctx.fill();
+    ctx.restore();
+  }
+}
+function heartPath(ctx, r) {
+  ctx.beginPath(); ctx.moveTo(0, r * 0.55);
+  ctx.bezierCurveTo(-r * 1.1, -r * 0.1, -r * 0.55, -r * 0.95, 0, -r * 0.4);
+  ctx.bezierCurveTo(r * 0.55, -r * 0.95, r * 1.1, -r * 0.1, 0, r * 0.55); ctx.closePath();
+}
+
+// ====================== фон: игрушечные фигуры в глубине ======================
+const SHAPES = [];
+(function genShapes() {
+  const N = 165; const zMax = 7.2 * F;
+  for (let i = 0; i < N; i++) {
+    const r = k => hash(i * 17 + k);
+    let x, y, tries = 0;
+    do { x = (r(1 + tries * 3) * 2 - 1) * 1700; y = (r(2 + tries * 3) * 2 - 1) * 2700; tries++; }
+    while (Math.abs(x) < 560 && Math.abs(y) < 840 && tries < 30);
+    SHAPES.push({
+      x, y, z: 0.35 * F + r(3) * zMax, type: Math.floor(r(4) * 7), color: SHAPE_PAL[Math.floor(r(5) * SHAPE_PAL.length)],
+      size: 45 + r(6) * 85, rot: r(7) * 6.28, spin: (r(8) - 0.5) * 2.2, bob: r(9) * 6.28, born: -0.35 + r(10) * 0.7,
+    });
+  }
+})();
+
+function starPath(ctx, R, r, n = 5) {
+  ctx.beginPath();
+  for (let k = 0; k < n * 2; k++) { const a = -Math.PI / 2 + k * Math.PI / n; const rr = k % 2 ? r : R; ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); }
+  ctx.closePath();
+}
+function roundRect(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+
+function shapeBody(ctx, type, R, fill) {
+  ctx.fillStyle = fill; ctx.strokeStyle = fill; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  switch (type) {
+    case 0: ctx.beginPath(); ctx.arc(0, 0, R, 0, 7); ctx.fill(); break; // шар
+    case 1: ctx.beginPath(); ctx.arc(0, 0, R * 0.8, 0, 7); ctx.lineWidth = R * 0.36; ctx.stroke(); break; // бублик
+    case 2: ctx.beginPath(); ctx.moveTo(0, -R); ctx.lineTo(R * 0.92, R * 0.6); ctx.lineTo(-R * 0.92, R * 0.6); ctx.closePath(); ctx.lineWidth = R * 0.25; ctx.stroke(); ctx.fill(); break; // треугольник
+    case 3: roundRect(ctx, -R * 0.8, -R * 0.8, R * 1.6, R * 1.6, R * 0.28); ctx.fill(); break; // кубик
+    case 4: starPath(ctx, R, R * 0.5); ctx.lineWidth = R * 0.18; ctx.stroke(); ctx.fill(); break; // звезда
+    case 5: ctx.beginPath(); ctx.lineWidth = R * 0.32; ctx.moveTo(-R, 0); ctx.bezierCurveTo(-R * 0.5, -R * 0.9, 0, R * 0.9, R * 0.5, 0); ctx.quadraticCurveTo(R * 0.8, -R * 0.45, R, -R * 0.1); ctx.stroke(); break; // волна
+    case 6: ctx.lineWidth = R * 0.42; ctx.beginPath(); ctx.moveTo(-R * 0.7, 0); ctx.lineTo(R * 0.7, 0); ctx.moveTo(0, -R * 0.7); ctx.lineTo(0, R * 0.7); ctx.stroke(); break; // плюс
+  }
+}
+// DOF: заранее размытые спрайты (Canvas filter слишком медленный покадрово).
+// Уровни относительного размытия (σ / R) идут геометрически с шагом ~30% — переключение незаметно.
+const BLV = [0]; for (let v = 0.02; v < 0.5; v *= 1.3) BLV.push(v);
+const SPR = new Map();
+function sprite(type, color, li) {
+  const key = type + '|' + color + '|' + li; let sp = SPR.get(key); if (sp) return sp;
+  const rel = BLV[li]; const Rr = rel < 0.06 ? 80 : rel < 0.16 ? 44 : 24;
+  const sig = rel * Rr; const pad = Math.ceil(sig * 2.6 + Rr * 0.3 + 3);
+  const size = Math.ceil(Rr * 2 + pad * 2);
+  const c = document.createElement('canvas'); c.width = c.height = size; const x = c.getContext('2d');
+  if (sig > 0.25) x.filter = `blur(${sig.toFixed(2)}px)`;
+  x.translate(size / 2, size / 2); shapeBody(x, type, Rr, color);
+  sp = { c, k: size / (2 * Rr) }; SPR.set(key, sp); return sp;
+}
+function drawShape(ctx, sh, t) {
+  const Z = sh.z; const d = Z - camZ(t);
+  if (d < 60 || d > 8.5 * F) return;
+  const pop = Math.max(0, 1 - Math.exp(-7 * (t - sh.born)) * Math.cos(15 * (t - sh.born))) * (t > sh.born ? 1 : 0);
+  if (pop <= 0) return;
+  const s = F / d;
+  const X = CX + (sh.x - camX(t)) * s, Y = CY + (sh.y + 18 * Math.sin(2.2 * t + sh.bob) - camY(t)) * s;
+  const R = sh.size * s * pop;
+  if (R < 0.5 || X + R * 1.6 < 0 || X - R * 1.6 > W || Y + R * 1.6 < 0 || Y - R * 1.6 > H) return;
+  const fog = smooth(8.4 * F, 5.5 * F, d) * smooth(60, 0.22 * F, d);
+  if (fog <= 0.01) return;
+  const blur = window.NOBLUR ? 0 : Math.min(20, Math.abs(Math.log(d / F)) * 7.5);
+  const rel = Math.min(BLV[BLV.length - 1], blur / Math.max(R, 1));
+  let li = 0; let best = 1e9; BLV.forEach((v, i) => { const e = Math.abs(Math.log((v + 0.012) / (rel + 0.012))); if (e < best) { best = e; li = i; } });
+  const rot = sh.rot + (sh.type === 0 ? 0 : sh.spin * t);
+  const dark = sprite(sh.type, shade(sh.color, -0.28), li), face = sprite(sh.type, sh.color, li);
+  const side = R * 0.16;
+  ctx.save(); ctx.globalAlpha = fog;
+  const put = (sp, ox, oy) => { const sz = 2 * R * sp.k; ctx.save(); ctx.translate(X + ox, Y + oy); ctx.rotate(rot); ctx.drawImage(sp.c, -sz / 2, -sz / 2, sz, sz); ctx.restore(); };
+  put(dark, side * 0.5, side); put(face, 0, 0);
+  if (sh.type === 0 && blur / R < 0.08) { ctx.globalAlpha = fog * 0.55; ctx.fillStyle = shade(sh.color, 0.4); ctx.beginPath(); ctx.ellipse(X - R * 0.35, Y - R * 0.38, R * 0.3, R * 0.2, -0.6, 0, 7); ctx.fill(); }
+  ctx.restore();
+}
+
+function drawBackground(ctx, t) {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#FFF3DF'); g.addColorStop(0.55, '#FFF9F0'); g.addColorStop(1, '#FFEAF1');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  const blobs = [[200, 380, '#12A7D9'], [900, 600, '#F2D21B'], [150, 1500, '#EE5A8F'], [950, 1650, '#2BB673'], [560, 1000, '#F08A3C']];
+  blobs.forEach((b, i) => {
+    const x = b[0] - camX(t) * 0.15 + 60 * Math.sin(0.6 * t + i * 1.7), y = b[1] - camY(t) * 0.15 + 50 * Math.cos(0.5 * t + i);
+    const r = 520 + 60 * Math.sin(0.9 * t + i);
+    const rg = ctx.createRadialGradient(x, y, 0, x, y, r);
+    rg.addColorStop(0, b[2] + (i === 4 ? '14' : '30')); rg.addColorStop(1, b[2] + '00');
+    ctx.fillStyle = rg; ctx.fillRect(0, 0, W, H);
+  });
+}
+
+// ====================== герой: звезда ======================
+let KF = [];
+function phraseLetterScreen(p, li, n, t) { const L = p.lines[li]; const Lt = L.letters[n]; return project(p.Z, Lt.x, L.y, t); }
+function planeKF(t, pi, px, py) { const p = PHRASES[pi]; const pr = project(p.Z, px, py, t); return [t, pr.x, pr.y]; }
+function logoPt(lx, ly) { return [(lx - LOGO.cx) * LOGO.k, (ly - LOGO.cy) * LOGO.k]; }
+function logoKF(t, lx, ly) { const q = logoPt(lx, ly); const pr = project(logoZ, q[0], q[1], t); return [t, pr.x, pr.y]; }
+function buildKF() {
+  const P1 = PHRASES[0], L0 = P1.lines[0];
+  const fx = L0.letters[0].x, lx = L0.letters[L0.letters.length - 1].x;
+  KF = [
+    [0.0, 540, 760],
+    planeKF(0.30, 0, fx - 40, -260),
+    planeKF(0.45, 0, fx, -135),
+    planeKF(0.765, 0, (fx + lx) / 2, -175),
+    planeKF(1.08, 0, lx, -135),
+    planeKF(1.40, 0, lx + 120, -360),
+    planeKF(1.80, 1, 200, -640),
+    planeKF(2.20, 1, -30, -560),
+    planeKF(2.70, 1, -420, -330),
+    planeKF(3.20, 1, -470, 390),
+    planeKF(3.70, 1, 30, 470),
+    planeKF(4.15, 2, 470, 280),
+    planeKF(4.50, 2, 520, -280),
+    planeKF(4.78, 2, ROOF.l[0] - 0, ROOF.l[1]).map((v, i) => i === 0 ? 4.78 : v),
+    planeKF(5.08, 2, ROOF.a[0], ROOF.a[1]),
+    planeKF(5.38, 2, ROOF.r[0], ROOF.r[1]),
+    planeKF(5.72, 2, 480, 200),
+    planeKF(6.05, 2, 120, 440),
+    planeKF(6.32, 3, -640, 6),
+    planeKF(6.50, 3, 0, 4),
+    planeKF(6.72, 3, 560, -40),
+    planeKF(7.05, 3, 420, -520),
+    planeKF(7.32, 3, -330, -60),
+    logoKF(7.52, 26, 300),
+    logoKF(7.68, 48, 240),
+    logoKF(7.82, 86, 200),
+    logoKF(7.93, 126, 178),
+    logoKF(LOGO.tLand, LOGO.star[0], LOGO.star[1]),
+  ];
+  // ROOF.l keyframe fix: начало кровли точно в момент t0
+  KF[13] = planeKF(ROOF.t0, 2, ROOF.l[0], ROOF.l[1]);
+}
+function cr(P0, P1, P2, P3, t) { // сплайн Барри–Голдмана (Catmull–Rom с временными узлами)
+  const [t0, t1, t2, t3] = [P0[0], P1[0], P2[0], P3[0]];
+  const m = (a, b, ta, tb) => [lerp(a[1], b[1], (t - ta) / (tb - ta)), lerp(a[2], b[2], (t - ta) / (tb - ta))];
+  const A1 = m(P0, P1, t0, t1), A2 = m(P1, P2, t1, t2), A3 = m(P2, P3, t2, t3);
+  const B1 = m([0, ...A1], [0, ...A2], t0, t2), B2 = m([0, ...A2], [0, ...A3], t1, t3);
+  return m([0, ...B1], [0, ...B2], t1, t2);
+}
+function starPos(t) {
+  if (t >= LOGO.tLand) { const q = logoPt(LOGO.star[0], LOGO.star[1]); const pr = project(logoZ, q[0], q[1], t); return [pr.x, pr.y]; }
+  t = Math.max(0, t);
+  let k = 0; while (k < KF.length - 2 && KF[k + 1][0] <= t) k++;
+  const P1 = KF[k], P2 = KF[k + 1];
+  const P0 = KF[k - 1] || [2 * P1[0] - P2[0], 2 * P1[1] - P2[1], 2 * P1[2] - P2[2]];
+  const P3 = KF[k + 2] || [2 * P2[0] - P1[0], 2 * P2[1] - P1[1], 2 * P2[2] - P1[2]];
+  return cr(P0, P1, P2, P3, t);
+}
+function starRadius(t) {
+  const land = LOGO.starR * LOGO.k * (F / (logoZ - camZ(LOGO.tLand)));
+  let r = lerp(5, 50, easeOutCubic(t / 0.35));
+  r = lerp(r, land, smooth(7.35, LOGO.tLand, t));
+  if (t > LOGO.tLand) r = LOGO.starR * LOGO.k * (F / (logoZ - camZ(t)));
+  return r;
+}
+function starRot(t) { return t < LOGO.tLand ? 0.12 + 2.6 * (LOGO.tLand - t) * (1 - 0.6 * smooth(7.4, LOGO.tLand, t)) : 0.12; }
+
+function drawHeroStar(ctx, t, alpha) {
+  const [x, y] = starPos(t); const R = starRadius(t);
+  ctx.save(); ctx.translate(x, y); ctx.globalAlpha = alpha;
+  const glow = ctx.createRadialGradient(0, 0, R * 0.3, 0, 0, R * 3.2);
+  glow.addColorStop(0, 'rgba(255,248,190,0.85)'); glow.addColorStop(0.4, 'rgba(255,230,120,0.28)'); glow.addColorStop(1, 'rgba(255,230,120,0)');
+  ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(0, 0, R * 3.2, 0, 7); ctx.fill();
+  ctx.rotate(starRot(t));
+  starPath(ctx, R, R * 0.48); ctx.lineJoin = 'round'; ctx.strokeStyle = '#fff'; ctx.lineWidth = R * 0.22; ctx.stroke();
+  const g = ctx.createLinearGradient(-R, -R, R, R);
+  g.addColorStop(0, '#E9E21E'); g.addColorStop(0.5, '#62BA46'); g.addColorStop(1, '#22A79C');
+  starPath(ctx, R, R * 0.48); ctx.fillStyle = g; ctx.fill();
+  ctx.globalAlpha = alpha * 0.5; starPath(ctx, R * 0.45, R * 0.2); ctx.fillStyle = '#fff'; ctx.translate(-R * 0.12, -R * 0.18); ctx.fill();
+  ctx.restore();
+}
+function drawTrail(ctx, t) {
+  const RATE = 90, LIFE = 0.62; const kNow = Math.floor(t * RATE);
+  for (let j = 0; j < LIFE * RATE; j++) {
+    const k = kNow - j; const tb = k / RATE; if (tb < 0.02) continue;
+    if (tb > LOGO.tLand) continue;
+    const age = t - tb; if (age < 0 || age > LIFE) continue;
+    const [bx, by] = starPos(tb);
+    const [nx, ny] = starPos(tb + 0.01); let vx = nx - bx, vy = ny - by; const vl = Math.hypot(vx, vy) || 1; vx /= vl; vy /= vl;
+    const side = (hash(k * 3 + 1) - 0.5) * 2;
+    const spread = 70 * age + 8;
+    const x = bx - vy * side * spread + (hash(k * 3 + 2) - 0.5) * 20 * age;
+    const y = by + vx * side * spread + 60 * age * age;
+    const life = 1 - age / LIFE;
+    const scale = clamp(starRadius(tb) / 50, 0.1, 1.4);
+    const sz = (5 + hash(k * 7) * 12) * life * scale;
+    const col = SHAPE_PAL[Math.floor(hash(k * 5) * SHAPE_PAL.length)];
+    ctx.save(); ctx.globalAlpha = Math.min(1, life * 1.4); ctx.translate(x, y); ctx.rotate(hash(k) * 6 + age * 4);
+    if (hash(k * 11) < 0.6) { starPath(ctx, sz, sz * 0.48); } else { ctx.beginPath(); ctx.arc(0, 0, sz * 0.55, 0, 7); }
+    ctx.fillStyle = col; ctx.fill(); ctx.restore();
+  }
+}
+
+// вспышки/кольца в моменты акцентов
+function drawBurst(ctx, x, y, t, t0, scale, seed, colors) {
+  const u = t - t0; if (u < 0 || u > 0.7) return;
+  const e = easeOutCubic(u / 0.55);
+  ctx.save(); ctx.translate(x, y);
+  ctx.globalAlpha = clamp(1 - u / 0.6); ctx.strokeStyle = '#fff'; ctx.lineWidth = 16 * (1 - e) * scale + 1;
+  ctx.beginPath(); ctx.arc(0, 0, 40 * scale + 230 * e * scale, 0, 7); ctx.stroke();
+  ctx.strokeStyle = colors[0]; ctx.lineWidth = 7 * (1 - e) * scale + 0.5; ctx.beginPath(); ctx.arc(0, 0, 20 * scale + 170 * e * scale, 0, 7); ctx.stroke();
+  for (let i = 0; i < 16; i++) {
+    const a = i / 16 * Math.PI * 2 + hash(seed + i) * 0.4; const dist = (90 + 210 * hash(seed + i * 7)) * e * scale;
+    const sz = (9 + 9 * hash(seed + i * 3)) * (1 - u / 0.7) * scale;
+    ctx.save(); ctx.translate(Math.cos(a) * dist, Math.sin(a) * dist + 120 * u * u); ctx.rotate(a + u * 6);
+    ctx.fillStyle = colors[i % colors.length];
+    if (i % 2) starPath(ctx, sz, sz * 0.5); else { ctx.beginPath(); roundRect(ctx, -sz * 0.4, -sz * 0.9, sz * 0.8, sz * 1.8, sz * 0.3); }
+    ctx.fill(); ctx.restore();
+  }
+  ctx.restore();
+}
+
+// ====================== логотип ======================
+const logoImg = new Image(); logoImg.src = 'logo.png';
+// буквы надписи Uniqkids (колонки в координатах исходного PNG 500×500)
+const WORD_COLS = [[94, 160], [160, 212], [212, 237.5], [237.5, 291], [291, 341], [341, 363.5], [363.5, 416], [416, 452]];
+const WORD_Y = [226, 330];
+function drawLogo(ctx, t) {
+  const d = logoZ - camZ(t); if (d < 0.2 * F) return;
+  const s = F / d; const k = LOGO.k * s;
+  const o = project(logoZ, 0, 0, t);
+  const toScr = (lx, ly) => [o.x + (lx - LOGO.cx) * k, o.y + (ly - LOGO.cy) * k];
+  ctx.save(); ctx.imageSmoothingQuality = 'high';
+  // дуга маленьких звёзд + большая звезда: проявление полосами слева направо за героем
+  const SL = 12;
+  for (let sx = 0; sx < 215; sx += SL) {
+    const tr = 7.50 + (sx / 215) * 0.50;
+    const a = smooth(tr, tr + 0.14, t); if (a <= 0) continue;
+    const isBig = sx >= 132;
+    const aa = isBig ? smooth(LOGO.tLand - 0.02, LOGO.tLand + 0.1, t) : a;
+    if (aa <= 0) continue;
+    ctx.globalAlpha = aa;
+    const y0 = 120, y1 = sx < 92 ? 330 : 226;
+    const [dx, dy] = toScr(sx, y0);
+    ctx.drawImage(logoImg, sx, y0, SL, y1 - y0, dx, dy, SL * k + 0.6, (y1 - y0) * k);
+  }
+  // надпись: буквы выпрыгивают по очереди
+  WORD_COLS.forEach((c, i) => {
+    const ti = 8.06 + i * 0.05, u = t - ti; if (u < 0) return;
+    const sc = Math.max(0, 1 - Math.exp(-6.5 * u) * Math.cos(16 * u));
+    const ccx = (c[0] + c[1]) / 2, ccy = 300;
+    const [px, py] = toScr(ccx, ccy);
+    ctx.save(); ctx.globalAlpha = clamp(u / 0.06);
+    ctx.translate(px, py - 50 * k * Math.exp(-6 * u) * Math.sin(14 * u)); ctx.rotate((i % 2 ? 1 : -1) * 0.35 * Math.exp(-6 * u) * Math.cos(12 * u)); ctx.scale(sc, sc);
+    ctx.drawImage(logoImg, c[0], WORD_Y[0], c[1] - c[0], WORD_Y[1] - WORD_Y[0], (c[0] - ccx) * k, (WORD_Y[0] - ccy) * k, (c[1] - c[0]) * k + 0.6, (WORD_Y[1] - WORD_Y[0]) * k);
+    ctx.restore();
+  });
+  // подпись
+  const su = smooth(8.5, 8.85, t);
+  if (su > 0) {
+    ctx.globalAlpha = su; const [dx, dy] = toScr(120, 330);
+    ctx.drawImage(logoImg, 120, 330, 320, 40, dx, dy + 30 * (1 - easeOutCubic(su)) * s, 320 * k, 40 * k);
+  }
+  ctx.restore();
+  // искорки вокруг логотипа после посадки
+  if (t > 8.1) {
+    for (let i = 0; i < 9; i++) {
+      const tt = t - 8.1 - hash(i * 13) * 0.9; if (tt < 0) continue;
+      const ph = (tt * (1.1 + hash(i) * 0.6)) % 1.6;
+      const a = Math.sin(Math.PI * clamp(ph / 0.8)) * (ph < 0.8 ? 1 : 0);
+      const ang = hash(i * 7) * 6.28; const rad = 300 + hash(i * 9) * 160;
+      const x = o.x + Math.cos(ang) * rad * s, y = o.y + Math.sin(ang) * rad * 0.9 * s;
+      ctx.save(); ctx.globalAlpha = a * 0.9; ctx.translate(x, y); ctx.rotate(tt);
+      ctx.fillStyle = SHAPE_PAL[i % SHAPE_PAL.length]; starPath(ctx, 16 * s * (0.6 + a * 0.6), 5 * s, 4); ctx.fill(); ctx.restore();
+    }
+  }
+}
+
+// ====================== кадр ======================
+function renderScene(ctx, t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.filter = 'none';
+  drawBackground(ctx, t);
+  ctx.translate(CX, CY); ctx.rotate(camRoll(t)); ctx.scale(1.03, 1.03); ctx.translate(-CX, -CY);
+  // сортировка по глубине: дальние сначала
+  const items = [];
+  SHAPES.forEach(sh => items.push([sh.z, () => drawShape(ctx, sh, t)]));
+  PHRASES.forEach(p => items.push([p.Z, () => drawPhrase(ctx, p, t)]));
+  items.push([logoZ, () => drawLogo(ctx, t)]);
+  items.sort((a, b) => b[0] - a[0]);
+  // фразы и логотип не перекрываются ближними фигурами в зоне чтения (фигуры обходят центр по построению)
+  for (const it of items) it[1]();
+  // герой и шлейф поверх
+  drawTrail(ctx, t);
+  const heroA = t < LOGO.tLand ? 1 : 1 - smooth(LOGO.tLand, LOGO.tLand + 0.14, t);
+  if (heroA > 0) drawHeroStar(ctx, t, heroA);
+  // акценты
+  const P4 = PHRASES[3]; const c4 = project(P4.Z, 0, 5, t);
+  drawBurst(ctx, c4.x, c4.y, t, 6.5, c4.s * 1.2, 101, ['#F08A3C', '#12A7D9', '#EE5A8F', '#2BB673']);
+  const sp = starPos(Math.max(t, LOGO.tLand));
+  drawBurst(ctx, sp[0], sp[1], t, LOGO.tLand, 1.0, 303, ['#2BB673', '#F2D21B', '#12A7D9', '#EE5A8F']);
+  const P2 = PHRASES[1]; const c2 = project(P2.Z, 0, 265, t);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  // лёгкая виньетка
+  const vg = ctx.createRadialGradient(CX, CY, 500, CX, CY, 1250);
+  vg.addColorStop(0, 'rgba(255,200,170,0)'); vg.addColorStop(1, 'rgba(240,150,120,0.16)');
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+}
+
+const out = document.getElementById('out'); const octx = out.getContext('2d');
+const tmp = document.createElement('canvas'); tmp.width = W; tmp.height = H; const tctx = tmp.getContext('2d');
+// motion blur: усреднение подкадров внутри «выдержки» 180°
+function renderFrame(t, sub = 5, shutter = 0.5 / FPS) {
+  if (sub <= 1) { renderScene(octx, t); return; }
+  for (let k = 0; k < sub; k++) {
+    const tt = t + ((k + 0.5) / sub - 0.5) * shutter;
+    renderScene(tctx, Math.max(0, tt));
+    octx.setTransform(1, 0, 0, 1, 0, 0); octx.globalAlpha = 1 / (k + 1); octx.drawImage(tmp, 0, 0);
+  }
+  octx.globalAlpha = 1;
+}
+
+window.READY = (async () => {
+  await document.fonts.load(`900 100px ${FONT}`, 'ПРИГЛАШАЕМ ваших детей Uniqkids');
+  await new Promise(r => logoImg.complete ? r() : (logoImg.onload = r));
+  layout(); buildKF();
+  renderFrame(0, 1);
+  return true;
+})();
+window.renderFrame = renderFrame;
+window.debugInfo = () => ({ Z: PHRASES.map(p => p.Z / F), logoZ: logoZ / F, sizes: PHRASES.map(p => p.lines.map(l => l.size)) });
+
+// ---------- превью в браузере ----------
+if (location.search.includes('render')) document.body.classList.add('render');
+else {
+  const music = document.getElementById('music'), scrub = document.getElementById('scrub'), tc = document.getElementById('tc');
+  let playing = false, t0 = 0;
+  window.READY.then(() => {
+    document.getElementById('play').onclick = () => { music.currentTime = 0; music.play().catch(() => {}); t0 = performance.now(); playing = true; };
+    scrub.oninput = () => { playing = false; music.pause(); renderFrame(+scrub.value, 1); tc.textContent = (+scrub.value).toFixed(2); };
+    const loop = () => { if (playing) { const t = (performance.now() - t0) / 1000; if (t >= DUR) playing = false; renderFrame(Math.min(t, DUR - 1 / FPS), 1); scrub.value = t; tc.textContent = t.toFixed(2); } requestAnimationFrame(loop); };
+    loop();
+  });
+}
+</script>
+</body>
+</html>

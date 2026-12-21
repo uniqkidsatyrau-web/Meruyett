@@ -1,0 +1,183 @@
+<!doctype html><html><head><meta charset="utf-8">
+<script src="core.js"></script>
+<style>
+/* Титры как в уроке (C0129 и «Эксперт 01–05 — новые титры», стиль креативов 21/22/24):
+   субтитры — 1–2 слова, звучащее слово на прыгающей плашке фирменного цвета; акцент-плашки влетают с наклоном и пружиной;
+   цифры крупно главным шрифтом, цена со знаком ₸; карточки программы с иконкой и чипами, которые появляются по словам.
+   Каждый элемент уходит до появления следующего — слова не слипаются. Блика на плашках нет (правило владельца курса).
+   Место — сверху (y от 272) или снизу (до 1240), где в этом кадре нет лица: zone у каждого элемента. Буквы и строки плотные. */
+/*FONTS*/
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 1080px; height: 1920px; background: transparent; overflow: hidden; }
+#stage { position: absolute; inset: 0; font-family: 'SecondF', sans-serif; -webkit-font-smoothing: antialiased; }
+:root { --o: linear-gradient(90.63deg, __ACC_HI__ -12%, __ACC_DK__ 113%); --oc: __ACC__; --ink: __INK__; --pale: __PALE__; --sh: __SHADOW__;
+        --trs: __TRS__em; --trm: __TRM__em; }
+
+.sub { position: absolute; left: 60px; width: 960px; text-align: center; font-weight: 800; font-size: 64px; line-height: 70px; display: none; z-index: 20; letter-spacing: var(--trs); }
+.sub .kl { white-space: nowrap; }
+.sub.two .kl { white-space: normal; display: inline-block; max-width: 900px; line-height: .95; }
+.sub .kw { display: inline-block; position: relative; z-index: 2; margin: 0 .12em; padding: 4px 0 8px; line-height: 1; }
+.sub.dark .kw { color: #fff; text-shadow: 0 4px 22px rgba(17,17,17,.45), 0 2px 4px rgba(17,17,17,.25); }
+.sub.light .kw { color: var(--ink); }
+.sub.light .kl { display: inline-block; background: #fff; border-radius: 22px; padding: 2px 18px; box-shadow: 0 14px 30px -14px rgba(17,17,17,.45); }
+.sub .kw.on { color: __ACC_TXT__; text-shadow: none; }
+.kplate { position: absolute; left: 0; top: 0; z-index: 1; border-radius: 18px; background: var(--o); box-shadow: 0 10px 26px var(--sh); transform-origin: 50% 50%; }
+
+.grp { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; display: none; z-index: 20; }
+.pb { position: absolute; left: 0; top: 0; white-space: nowrap; overflow: hidden; background: var(--o); color: __ACC_TXT__;
+  border-radius: 24px; font-family: 'MainF'; font-weight: __WM__; font-size: 66px; line-height: .92; padding: 18px 28px 20px; letter-spacing: var(--trm); text-transform: __CASE__;
+  box-shadow: 0 12px 0 var(--sh), 0 20px 40px rgba(17,17,17,.28), inset 0 3px 0 rgba(255,255,255,.35); }
+.pb.n { font-family: 'MainF'; font-size: 150px; line-height: .8; padding: 24px 26px 10px; border-radius: 28px; }
+.pb .tenge { height: .68em; margin-left: .1em; }
+
+#prog { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; display: none; z-index: 20; }
+.pc { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 16px; padding: 12px 30px 12px 12px; border-radius: 28px; background: #fff; white-space: nowrap;
+  box-shadow: 0 24px 50px -24px var(--sh), 0 6px 16px -8px rgba(17,17,17,.25); }
+.pc .ic { width: 86px; height: 86px; border-radius: 24px; background: var(--pale); display: flex; align-items: center; justify-content: center; font-size: 52px; flex: none; }
+.pc .ic img { width: 86px; height: 86px; object-fit: contain; }
+.pc b { display: block; font-weight: 800; font-size: 42px; line-height: .95; color: var(--ink); letter-spacing: var(--trs); }
+.pc span { display: block; font-weight: 700; font-size: 32px; line-height: 1; color: var(--oc); margin-top: 4px; letter-spacing: var(--trs); }
+.pc .chips { display: flex; gap: 8px; margin-top: 6px; }
+.pc .chips i { font-style: normal; font-weight: 800; font-size: 28px; color: var(--oc); background: var(--pale); padding: 4px 14px 6px; border-radius: 999px; display: inline-block; }
+</style></head><body><div id="stage">
+  <div id="prog"></div>
+  <div id="grps"></div>
+  <div id="subs"></div>
+</div><script>
+/*DATA*/
+const { $, css, prog, ease, spring, clamp, lerp, tenge } = M;
+const bump = (t, a, b) => { const p = prog(t, a, b); return p > 0 && p < 1 ? Math.sin(Math.PI * p) : 0; };
+const TG = () => tenge('#FFFFFF', 0.13);
+const TOP = 272, BOT = 1240;                     // рабочая зона: ниже 270 (слепая зона сверху) и выше 1250 (снизу)
+const ROTS = [-5, 3, -2, 4, -4, 2, -3];
+
+SUBS.forEach(b => {
+  const el = document.createElement('div'); el.className = 'sub ' + (b.light ? 'light' : 'dark') + (b.two ? ' two' : '');
+  const pl = document.createElement('div'); pl.className = 'kplate'; el.appendChild(pl);
+  const l = document.createElement('div'); l.className = 'kl';
+  b.words = b.w.map((w, j) => { const s = document.createElement('span'); s.className = 'kw'; s.textContent = w; l.appendChild(s); if (j < b.w.length - 1) l.appendChild(document.createTextNode(' ')); return s; });
+  el.appendChild(l); $('#subs').appendChild(el); b.el = el; b.pl = pl;
+});
+GRPS.forEach(g => {
+  const el = document.createElement('div'); el.className = 'grp'; $('#grps').appendChild(el); g.el = el; g.items = [];
+  g.rows.forEach((row, ri) => row.forEach(it => {
+    const d = document.createElement('div');
+    if (it.k === 'w') { d.className = 'pb'; d.innerHTML = `<span></span>`; d.firstChild.textContent = it.s; }
+    else { d.className = 'pb n'; d.innerHTML = `<span></span>${it.tg ? TG() : ''}`; d.firstChild.textContent = it.s; }
+    el.appendChild(d);
+    g.items.push(Object.assign(it, { el: d, row: ri, i: g.items.length }));
+  }));
+});
+PROG.forEach(p => {
+  const d = document.createElement('div'); d.className = 'pc';
+  const ic = p.icon ? `<div class="ic" style="background:none"><img src="${p.icon}" alt=""></div>` : (p.emoji ? `<div class="ic">${p.emoji}</div>` : '');
+  d.innerHTML = `${ic}<div><b></b>` + (p.s ? `<span></span>` : `<div class="chips">${(p.chips || []).map(() => `<i></i>`).join('')}</div>`) + `</div>`;
+  d.querySelector('b').textContent = p.b; if (p.s) d.querySelector('span').textContent = p.s;
+  (p.chips || []).forEach((c, k) => d.querySelectorAll('.chips i')[k].textContent = c[0]);
+  $('#prog').appendChild(d); p.el = d;
+});
+const STARTS = [...SUBS.map(b => b.t[0] - 0.06), ...GRPS.map(g => Math.min(...g.rows.flat().map(i => i.t)) - 0.12), ...(PROG.length ? [PROG[0].t - 0.1] : [])].sort((a, b) => a - b);
+const nextStart = x => { const n = STARTS.find(s => s > x + 0.01); return n === undefined ? 1e9 : n; };
+SUBS.forEach(b => { b.end = Math.min(b.end, nextStart(b.t[0] - 0.06) - 0.2); });
+GRPS.forEach(g => { const f = Math.min(...g.rows.flat().map(i => i.t)) - 0.12; g.end = Math.min(g.end, nextStart(f) - 0.3); });
+let PROG_END = PROG.length ? Math.min(PROG_OUT, nextStart(PROG[0].t - 0.1) - 0.32) : 0;
+const layoutGroup = g => {
+  g.el.style.display = 'block';
+  const rows = g.rows.map((row, ri) => {
+    const its = g.items.filter(it => it.row === ri);
+    its.forEach(it => { const k = g.sc || 1; it.w0 = it.el.offsetWidth; it.h0 = it.el.offsetHeight; it.w = it.w0 * k; it.h = it.h0 * k; });
+    return { its, rw: its.reduce((a, it) => a + it.w, 0) + 14 * (its.length - 1), rh: Math.max(...its.map(it => it.h)) };
+  });
+  const tall = rows.reduce((a, r) => a + r.rh, 0) + 8 * (rows.length - 1);         // строки плашек плотно: 8 px
+  let y = g.zone === 'bottom' ? BOT - 10 - tall : TOP + 10;
+  rows.forEach((r, ri) => {
+    let x = 540 - r.rw / 2 + (rows.length > 1 ? (ri % 2 ? 26 : -26) : 0);
+    r.its.forEach(it => { it.cx = x + it.w / 2; it.cy = y + r.rh / 2 + (it.i % 2 ? 6 : -6); it.rot = ROTS[(it.i + g.rows.length) % ROTS.length]; x += it.w + 14; });
+    y += r.rh + 8;
+  });
+  g.laid = true;
+};
+
+window.renderFrame = async (f, t) => {
+  SUBS.forEach(b => {
+    const t0 = b.t[0] - 0.06, tEnd = b.end;
+    const on = t >= t0 && t < tEnd + 0.2;
+    b.el.style.display = on ? 'block' : 'none';
+    if (!on) return;
+    b.el.style.top = (b.zone === 'bottom' ? BOT - 10 - b.el.offsetHeight : TOP) + 'px';
+    let cur = -1; b.t.forEach((v, j) => { if (t >= v - 0.04) cur = j; });
+    const wsc = [];
+    b.words.forEach((e, j) => {
+      const a0 = t0 + j * 0.035;
+      const pIn = ease.outExpo(prog(t, a0, a0 + 0.45));
+      const x0 = tEnd + j * 0.01;
+      const pOut = ease.inCubic(prog(t, x0, x0 + 0.12));
+      const nextT = j + 1 < b.t.length ? b.t[j + 1] : tEnd;
+      const pa = ease.outBack(prog(t, b.t[j], b.t[j] + 0.2), 3);
+      const pd = ease.inOutCubic(prog(t, nextT, nextT + 0.14));
+      const sc = 1 + 0.05 * pa - 0.05 * (j === cur ? 0 : pd);
+      wsc[j] = sc;
+      const lit = 0.62 + 0.38 * ease.outCubic(prog(t, b.t[j] - 0.03, b.t[j] + 0.06));
+      const op = clamp(pIn * 1.4) * lit * (1 - pOut);
+      const bl = (1 - pIn) * 10 + pOut * 10;
+      e.classList.toggle('on', j === cur && pOut < 0.5);
+      css(e, { opacity: op.toFixed(3), transform: `translateY(${((1 - pIn) * 34 + pOut * 36).toFixed(1)}px) scale(${(sc * (1 - 0.12 * pOut)).toFixed(4)})`, filter: bl > 0.2 ? `blur(${bl.toFixed(1)}px)` : 'none' });
+    });
+    if (cur >= 0 && t < tEnd + 0.12) {
+      const R = e => ({ x: e.offsetLeft, y: e.offsetTop, w: e.offsetWidth, h: e.offsetHeight });
+      const r1 = R(b.words[cur]), r0 = R(b.words[Math.max(0, cur - 1)]);
+      const pm = cur === 0 ? 1 : ease.outExpo(prog(t, b.t[cur], b.t[cur] + 0.18));
+      const lr = { x: lerp(r0.x, r1.x, pm), y: lerp(r0.y, r1.y, pm), w: lerp(r0.w, r1.w, pm), h: lerp(r0.h, r1.h, pm) };
+      const wS = Math.max(cur === 0 ? 1 : lerp(wsc[cur - 1], wsc[cur], pm), wsc[cur]);
+      const w = lr.w + 32, h = (lr.h - 4) * wS, cx = lr.x + lr.w / 2, cy = lr.y + lr.h / 2 - 2;
+      const appear = cur === 0 ? ease.outBack(prog(t, b.t[0] - 0.07, b.t[0] + 0.12), 1.3) : 1;
+      const gone = 1 - ease.inBack(prog(t, tEnd, tEnd + 0.12), 2);
+      const stretch = cur > 0 ? 1 + 0.12 * bump(t, b.t[cur], b.t[cur] + 0.18) : 1;
+      const sx = Math.min(wS * appear * stretch * gone, 1.06), sy = appear * gone / Math.sqrt(stretch);
+      const rot = -2 + (cur > 0 ? 3 * bump(t, b.t[cur], b.t[cur] + 0.2) : 0);
+      css(b.pl, { display: 'block', left: (cx - w / 2).toFixed(1) + 'px', top: (cy - h / 2).toFixed(1) + 'px', width: w.toFixed(1) + 'px', height: h.toFixed(1) + 'px',
+        transform: `rotate(${rot.toFixed(2)}deg) scale(${Math.max(0, sx).toFixed(4)},${Math.max(0, sy).toFixed(4)})` });
+    } else b.pl.style.display = 'none';
+  });
+
+  GRPS.forEach(g => {
+    const first = Math.min(...g.items.map(it => it.t));
+    const on = t >= first - 0.12 && t < g.end + 0.4;
+    if (!g.laid) layoutGroup(g);
+    g.el.style.display = on ? 'block' : 'none';
+    if (!on) return;
+    g.items.forEach((it, i) => {
+      const s0 = it.t - 0.08;
+      let s = t < s0 ? 0 : spring(t, s0, { freq: 2.3, damping: 7.5 });
+      let rot = it.rot + (i % 2 ? 1 : -1) * 28 * (1 - s);
+      let y = 90 * (1 - s);
+      const e0 = g.end + i * 0.035;
+      const pe = ease.inBack(prog(t, e0, e0 + 0.2), 1.4);
+      s *= 1 - pe; rot += (i % 2 ? 1 : -1) * 30 * pe; y -= 40 * pe;
+      css(it.el, { opacity: t < s0 ? 0 : 1, transform: `translate(${(it.cx - it.w0 / 2).toFixed(1)}px,${(it.cy - it.h0 / 2 + y).toFixed(1)}px) rotate(${rot.toFixed(2)}deg) scale(${(Math.max(0, s) * (g.sc || 1)).toFixed(4)})` });
+    });
+  });
+
+  const prOn = PROG.length && t >= PROG[0].t - 0.1 && t < PROG_END + 0.4;
+  $('#prog').style.display = prOn ? 'block' : 'none';
+  if (prOn) {
+    const H = PROG.map(p => p.el.offsetHeight), W = PROG.map(p => p.el.offsetWidth);
+    const tall = H.reduce((a, h) => a + h, 0) + 12 * (PROG.length - 1);
+    let y = PROG_ZONE === 'bottom' ? BOT - 10 - tall : TOP + 10;
+    const tops = []; for (let i = 0; i < PROG.length; i++) { tops[i] = y; y += H[i] + 12; }
+    PROG.forEach((p, i) => {
+      const s = t < p.t - 0.08 ? 0 : spring(t, p.t - 0.08, { freq: 1.9, damping: 7.5 });
+      const po = ease.inBack(prog(t, PROG_END + i * 0.04, PROG_END + 0.25 + i * 0.04), 1.4);
+      const x = 540 - W[i] / 2 + (i % 2 ? 24 : -24);
+      css(p.el, { opacity: s > 0 ? 1 : 0, transform: `translate(${(x + (1 - clamp(s, 0, 1.2)) * -700 - po * 900).toFixed(1)}px,${tops[i].toFixed(1)}px) rotate(${((i % 2 ? 2 : -2) + (1 - clamp(s, 0, 1.2)) * -8).toFixed(2)}deg)` });
+      const ic = p.el.querySelector('.ic');
+      if (ic) css(ic, { transform: `rotate(${(Math.sin((t - p.t) * 3 + i) * 6).toFixed(2)}deg) scale(${(1 + 0.15 * bump(t, p.t, p.t + 0.35)).toFixed(3)})` });
+      if (p.chips) p.el.querySelectorAll('.chips i').forEach((c, k) => {
+        const q = t < p.chips[k][1] - 0.06 ? 0 : spring(t, p.chips[k][1] - 0.06, { freq: 2.4, damping: 7.5 });
+        css(c, { transform: `scale(${Math.max(0, q).toFixed(4)})`, opacity: q > 0 ? 1 : 0 });
+      });
+    });
+  }
+};
+window.frameAt = async t => { await window.renderFrame(Math.round(t * 30), t); return null; };
+</script></body></html>

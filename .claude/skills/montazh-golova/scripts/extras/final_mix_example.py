@@ -20,12 +20,11 @@ n = len(it) + 1
 fc.append("[%s]ass=%s:fontsdir=%s,format=yuv420p[v]" % (prev, J + '/subs.ass', R + '/.montazh/fonts/Montserrat'))
 args += ['-i', J + '/voice.wav', '-stream_loop', '-1', '-i', R + '/Исходники/Музыка/fon.mp3', '-i', J + '/sfx.wav']
 M = R + '/.montazh/models/sh.rnnn'
-fc.append("[%d:a]highpass=f=90,arnndn=m=%s:mix=1,afftdn=nr=8:nf=-50,acompressor=threshold=-22dB:ratio=2.5:attack=5:release=150,"
-          "loudnorm=I=-14:TP=-1.5:LRA=7,aresample=48000,asplit=2[vo][vk]" % (n, M))
-fc.append("[%d:a]atrim=0:%.3f,loudnorm=I=-24:TP=-3,volume=0.32,afade=t=in:d=0.6,afade=t=out:st=%.3f:d=1.5,aresample=48000[mu0]" % (n + 1, dur, max(0, dur - 1.5)))
+fc.append("[%d:a]aresample=48000,volume=6dB,alimiter=limit=0.94:attack=1:release=40:level=disabled,asplit=2[vo][vk]" % n)   # original voice: only gain, no denoise/EQ/compression
+fc.append("[%d:a]atrim=0:%.3f,loudnorm=I=-24:TP=-3,volume=0.25,afade=t=in:d=0.6,afade=t=out:st=%.3f:d=1.5,aresample=48000[mu0]" % (n + 1, dur, max(0, dur - 1.5)))
 fc.append("[mu0][vk]sidechaincompress=threshold=0.03:ratio=4:attack=20:release=300[mu]")
 fc.append("[%d:a]aresample=48000,volume=0.9[sx]" % (n + 2))
-fc.append("[vo][mu][sx]amix=inputs=3:normalize=0:duration=first,alimiter=limit=0.89[a]")
+fc.append("[vo][mu][sx]amix=inputs=3:normalize=0:duration=first,alimiter=limit=0.95:attack=1:release=40:level=disabled[a]")
 args += ['-filter_complex', ';'.join(fc), '-map', '[v]', '-map', '[a]', '-t', '%.3f' % dur, '-r', '30',
          '-c:v', 'libx264', '-preset', 'slow', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', out]
 r = subprocess.run(args, capture_output=True, text=True)

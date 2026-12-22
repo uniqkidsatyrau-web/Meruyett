@@ -11,7 +11,7 @@ for a, b in zip(it, it[1:]):                         # no overlapping inserts
 ev = [dict(t=round(x['t0'] + 0.08, 3), k='whoosh', d=0.5, a=0.8, pan=0.15) for x in it]
 json.dump(ev, open(J + '/sfx.json', 'w'))
 subprocess.run(['python3', '-I', SK + '/sfx_synth.py', J + '/sfx.json', J + '/sfx.wav', '%.2f' % (dur + 0.2)], check=True, capture_output=True)
-args = ['ffmpeg', '-v', 'error', '-y', '-i', J + '/base.mp4']
+args = ['ffmpeg', '-v', 'error', '-y', '-i', J + '/base_blur.mp4']
 fc = ["[0:v]tpad=stop_mode=clone:stop_duration=%.3f[v0]" % (dur - speech + 0.5)]; prev = 'v0'
 for k, x in enumerate(it):
     args += ['-i', x['file']]

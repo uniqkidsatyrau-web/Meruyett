@@ -21,6 +21,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--job', required=True)
     ap.add_argument('--gap', type=float, default=0.30, help='паузы внутри куска длиннее этого режем, с')
+    ap.add_argument('--qthr', type=float, default=None, help='порог тишины для пауз внутри куска, дБ (для шумных записей)')
     ap.add_argument('--breath', type=float, default=0.10, help='сколько тишины оставить на склейке, с')
     a = ap.parse_args()
     J = mz.job(a.job)
@@ -35,6 +36,8 @@ def main():
     floor, loud = np.percentile(db, 10), np.percentile(db, 95)
     thr = floor + max(6.0, 0.22 * (loud - floor))          # ниже — тишина
     qthr = max(thr, loud - 24.0)                            # для пауз внутри куска: тише этого — пауза или вдох
+    if a.qthr is not None:                                  # шумная запись (ветер, улица): порог пауз вручную, дБ
+        qthr = a.qthr
 
     def fr(t):
         return int(max(0, min(len(db) - 1, round(t / HOP))))
@@ -138,9 +141,13 @@ def main():
                 ws_ = W[wi]['s']
                 m = next((n for n, (x0, x1) in enumerate(iv) if ws_ < x1), len(iv) - 1)
                 own[m].append(wi)
+            last = u0 - 1
             for (x0, x1), ow in zip(iv, own):
                 if ow:
                     pieces.append(dict(a=round(x0, 3), b=round(x1, 3), w0=ow[0], w1=ow[-1]))
+                    last = ow[-1]
+                elif x1 - x0 > 0.08:                        # хвост слова после «тихой» точки внутри него — не теряем
+                    pieces.append(dict(a=round(x0, 3), b=round(x1, 3), w0=last + 1, w1=last))
     # стыки: оставить на склейке ~breath тишины суммарно (половина в конце куска, половина в начале следующего)
     for p in pieces:
         p['a'] = max(0.0, p['a'] - a.breath / 2 + 0.03)

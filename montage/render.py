@@ -102,7 +102,8 @@ def cap_img(ci,n,dark=False):
     y=180-(len(lines)-1)*50
     for L in lines:
         x=(W-sum(ws[j] for j in L)-sp*(len(L)-1))/2
-        if dark:d.rounded_rectangle([x-30,y-62,W-x+30,y+62],30,fill=(16,26,48,175))
+        shown=[j for j in L if j<n]
+        if dark and shown:d.rounded_rectangle([x-30,y-62,x+sum(ws[j] for j in shown)+sp*(len(shown)-1)+30,y+62],30,fill=(16,26,48,175))
         for j in L:
             if j<n:
                 w=c[j]
